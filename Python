@@ -1,5 +1,6 @@
-#CADENCE thermal analysis: +Z-only MLI, standalone 12-node model.
+# CADENCE thermal analysis: +Z-only MLI, standalone 12-node model.
 
+# Spacecraft properties and mounting network
 from pathlib import Path
 import numpy as np
 from scipy.optimize import root
@@ -10,17 +11,16 @@ SIGMA=5.670374419e-8
 RE=6378e3; ALT=20200e3; MU=3.986004418e14
 PERIOD=2*np.pi*np.sqrt((RE+ALT)**3/MU)
 FE=(RE/(RE+ALT))**2
-
 NAMES=['Battery','ADCS electronics','Reaction wheel','i.MX8','RadFET','CMOS','Payload electronics','Communications','CDH','Chassis','-Z radiator','Other exterior']
 B,D,W,I,F,M,P,COM,CDH,C,R,E=range(12)
 
-# Mass and effective heat capacity estimates: placeholders for grouped nodes.
-# Chassis 3.300 kg; -Z mass partition assumed 0.35 kg.
+# Mass and effective heat capacity estimates
+# Chassis 3.300 kg from listed mass column
 mass=np.array([.308,.817,.694,.054,.631,.043,.12,.106,.054,2.95,.35,.40])
 cp=np.array([900,800,800,900,850,850,850,850,850,896,896,896])
 capacity=mass*cp
 
-# Mount parameters.
+# Mount parameters, assumed
 K_AL=160.; K_SS=16.; HC=2000.; D_OUT=.006; D_BORE=.0032; L_ST=.010
 A_ST=np.pi/4*(D_OUT**2-D_BORE**2)
 R_ST=2/(HC*A_ST)+L_ST/(K_AL*A_ST)
@@ -28,18 +28,20 @@ A_B=np.pi/4*.0025**2
 R_B=20+.008/(K_SS*np.pi/4*.0016**2)+20
 G_ST=1/R_ST+1/R_B # independent parallel approximation; validate geometry
 
-# Direct mounted modules: assumed face area and screw path, subject to measurement.
+# Direct mounted modules: assumed face area and screw path
 def direct(n, face_mm2):
     return HC*face_mm2*1e-6+n/(20+.008/(K_SS*A_B)+20)
 # Copper strap: assumed 80x10x0.5 mm and 100 mm2 contacts on each end
 G_STRAP=1/(2/(HC*100e-6)+.080/(390*.010*.0005))
 
+# 6061-T6 casing directly contacts
 # 6061-T6 chassis at four flange faces: 2x225 + 2x712.5 mm2; six 18-8 SS M3x10 screws.
+# Effective conduction length 9.5 mm, effective diameter 2.5 mm
 BATTERY_CONTACT_AREA = (2*225 + 2*712.5)*1e-6
 BATTERY_SCREW_COUNT = 6
 BATTERY_SCREW_LENGTH = 9.5e-3
 BATTERY_SCREW_DIAM = 2.5e-3
-BATTERY_HC = 2000.0  # ASSUMED; sensitivity sweep below
+BATTERY_HC = 2000.0  # ASSUMED
 BATTERY_R_HEAD = 20.0  # ASSUMED K/W per screw
 BATTERY_R_THREAD = 20.0  # ASSUMED K/W per screw
 BATTERY_A_SCREW = np.pi/4*BATTERY_SCREW_DIAM**2
@@ -55,16 +57,18 @@ def battery_conductance(hc=BATTERY_HC, r_head=BATTERY_R_HEAD,
 
 G_BATTERY = 2.04 # assumed installed equivalent, including screws
 
-# USER-UPDATED DIRECT MOUNTS: all fasteners stainless steel.
+# all fasteners stainless steel.
 # ADCS: four M3x35 screws (McMaster 92290A763), no standoffs.
 # Reaction wheel: four M3x10 screws (McMaster 91292A113),
+# 9.5 mm effective thermal length.
+# Each specified 28.27433 mm2 contact area
 ADCS_CONTACT_AREA_MM2 = 4 * 28.27433
 WHEEL_CONTACT_AREA_MM2 = 4 * 28.27433
 ADCS_EFFECTIVE_LENGTH_MM = 35.0
 WHEEL_EFFECTIVE_LENGTH_MM = 9.5
 M3_EFFECTIVE_DIAMETER_MM = 2.5  # assumed effective threaded cross-section
-HC_ADCS = 2000.0               # ASSUMED W/(m2 K)
-HC_WHEEL = 2000.0              # ASSUMED W/(m2 K)
+HC_ADCS = 10000.0               # ASSUMED W/(m2 K)
+HC_WHEEL = 10000.0              # ASSUMED W/(m2 K)
 R_HEAD_ADCS = 20.0             # ASSUMED K/W per screw
 R_THREAD_ADCS = 20.0           # ASSUMED K/W per screw
 R_HEAD_WHEEL = 20.0            # ASSUMED K/W per screw
@@ -82,45 +86,37 @@ def direct_mount_details(contact_area_mm2, n_screws, length_mm, hc,
     G_screws = n_screws/(r_head+R_bulk+r_thread)
     return dict(R_bulk=R_bulk,G_face=G_face,G_screws=G_screws,
                 G_total=G_face+G_screws)
+
 ADCS_MOUNT = direct_mount_details(ADCS_CONTACT_AREA_MM2, 4,
     ADCS_EFFECTIVE_LENGTH_MM, HC_ADCS, R_HEAD_ADCS, R_THREAD_ADCS)
 WHEEL_MOUNT = direct_mount_details(WHEEL_CONTACT_AREA_MM2, 4,
     WHEEL_EFFECTIVE_LENGTH_MM, HC_WHEEL, R_HEAD_WHEEL, R_THREAD_WHEEL)
 
-# Model: five faces lumped into chassis; -Z acts as radiator
+# Model: five faces lumped into chassis; -Z separate
 NAMES=NAMES[:11]; capacity=capacity[:11]
 links=[(B,C,G_BATTERY),(D,C,ADCS_MOUNT['G_total']),(W,C,WHEEL_MOUNT['G_total']),
        (I,C,4*G_ST),(I,R,G_STRAP),(F,C,direct(4,200)),
        (M,C,.08),(P,C,.12),(COM,C,.12),(CDH,C,.12),(C,R,.8)]
-
 S=1361.; EARTH_IR=237.; ALBEDO=.30; ALPHA=.85; EPS=.84
-# Face normals in LVLH: +Z zenith, +X along track, +Y orbit normal.
 LX, LY, LZ = 0.100, 0.226, 0.366
 
 # +Z zenith, -Z nadir; +X along track, +Y angular momentum at zero roll.
 areas=np.array([LY*LZ,LY*LZ,LX*LZ,LX*LZ,LX*LY,LX*LY])
 normals=np.array([[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]])
-
 # Uniform Earth disk: side-face projected view factor from hemisphere integration.
 a=np.arcsin(RE/(RE+ALT)); fside=(a-np.sin(a)*np.cos(a))/np.pi
 views=np.array([fside]*4+[0,FE]); area=np.zeros(11); area[C]=sum(areas[:-1]); area[R]=areas[-1]
 
 # Orbital environment and power cases
 r=RE+ALT; rho=RE/r; a=np.arcsin(rho)
-
-# Earth disk directions in orbital frame, centered on -Z.
 x,w=np.polynomial.legendre.leggauss(24)
 mu=1-(1-np.cos(a))*(x+1)/2
 phi=np.arange(96)*2*np.pi/96
 grid_mu,grid_phi=np.meshgrid(mu,phi,indexing='ij')
 d=np.stack([np.sqrt(1-grid_mu*grid_mu)*np.cos(grid_phi),np.sqrt(1-grid_mu*grid_mu)*np.sin(grid_phi),-grid_mu],axis=-1).reshape(-1,3)
 weights=np.repeat(w*(1-np.cos(a))/2*2*np.pi/96,96)
-
-# Intersection with spherical Earth; surface normal at visible patch.
 l=-d[:,2]-np.sqrt(np.maximum(0,d[:,2]**2-1+rho*rho))
 earthnormal=(np.array([0,0,1])+l[:,None]*d)/rho
-
-# tabulate albedo for each attitude/case; vectorized quadrature
 phase=np.linspace(0,2*np.pi,1441)
 HOT=np.array([.30,2.4075,.8025,3.69,.10,2.50,.62,.21,2.68,0.,0.]); HOT[C]=18-HOT.sum()
 COLD=np.array([.30,0,0,2.5,0,0,0,.21,2.68,0,0]) # safe: CDH+GNSS+power IC retained
@@ -137,7 +133,7 @@ def environment(beta,roll):
     alb=ALPHA*ALBEDO*S/np.pi*(np.maximum(0,sun@earthnormal.T)@kernel)
     return solar, np.broadcast_to(ir,solar.shape), alb
 
-# +Z MLI solver and plots
+# +Z MLI
 OUT=Path(__file__).parent
 names=NAMES.copy(); names[10]='-Z radiator'; names+=['+Z MLI']
 cap=np.r_[capacity,10.] # assumed blanket capacitance J/K each
